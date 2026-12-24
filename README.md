@@ -40,39 +40,57 @@ The reply looks like this. The wording and numbers will vary:
 `cost_usd` is the SDK's estimate, not your bill. If something fails, run
 `docker logs claude-agent`. Stop it with `docker stop claude-agent`.
 
-## 2. Push the image to Google Cloud
+## 2. Prepare Google Cloud
 
-Change the first two lines to match your setup:
+This project uses the cluster `sjfitrunner` in `us-east4`. Do this once, in
+[Cloud Shell](https://shell.cloud.google.com). Change only the project ID:
 
 ```bash
-export PROJECT_ID="your-project"
-export REGION="us-west1"
-export IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/agents/claude-agent:v1"
-
+export PROJECT_ID="your-project-id"
+export REGION="us-east4"
+export CLUSTER="sjfitrunner"
 gcloud config set project "$PROJECT_ID"
-gcloud services enable artifactregistry.googleapis.com \
-  cloudbuild.googleapis.com container.googleapis.com
+
+# Connect to the cluster
+gcloud container clusters get-credentials "$CLUSTER" --location="$REGION"
+kubectl get namespaces
+
+# Create the image registry
+gcloud services enable artifactregistry.googleapis.com
 gcloud artifacts repositories create agents \
   --repository-format=docker --location="$REGION"
-gcloud builds submit --tag "$IMAGE"
+
+# Find the account the cluster's machines use, and let it read the images
+NODE_SA="$(gcloud container clusters describe "$CLUSTER" --location="$REGION" \
+  --format='value(autoscaling.autoprovisioningNodePoolDefaults.serviceAccount)')"
+if [ -z "$NODE_SA" ] || [ "$NODE_SA" = "default" ]; then
+  NODE_SA="$(gcloud projects describe "$PROJECT_ID" \
+    --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
+fi
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:$NODE_SA" \
+  --role="roles/container.defaultNodeServiceAccount" --condition=None
+gcloud artifacts repositories add-iam-policy-binding agents \
+  --location="$REGION" --member="serviceAccount:$NODE_SA" \
+  --role="roles/artifactregistry.reader"
 ```
 
-## 3. Deploy to the cluster
+This assumes an Autopilot cluster.
 
-Skip the first command if you already have a cluster. A cluster costs money
-while it is running.
+## 3. Add the secrets to the cluster
+
+Paste your Anthropic key when asked. It stays hidden:
 
 ```bash
-gcloud container clusters create-auto agents --region "$REGION"
-gcloud container clusters get-credentials agents --region "$REGION"
+read -rsp "Anthropic API key: " ANTHROPIC_API_KEY; echo
+export API_TOKEN="$(openssl rand -hex 32)"
 
 kubectl create secret generic claude-agent-secrets \
   --from-literal=ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
   --from-literal=API_TOKEN="$API_TOKEN"
-
-sed "s|IMAGE_URL|$IMAGE|" k8s.yaml | kubectl apply -f -
-kubectl rollout status deployment/claude-agent
 ```
+
+Now do step 5 to deploy. Step 4 works after the first deploy.
 
 ## 4. Call it
 
@@ -100,21 +118,18 @@ unencrypted.
 ## 5. Deploy automatically with GitHub Actions
 
 `.github/workflows/deploy.yml` builds, checks and deploys the agent on every
-push to `main`. Do steps 2 and 3 once by hand first, because the workflow needs
-the image repository, the cluster and the `claude-agent-secrets` secret.
+push to `main`. You don't need to push an image yourself. Do steps 2 and 3
+first, because the workflow needs the registry and the secrets.
 
 The files in this folder must sit at the top level of your GitHub repository.
 GitHub signs in with Workload Identity Federation, so no Google key is stored.
 Your Anthropic key stays in the cluster and never goes to GitHub.
 
-**Set up Google Cloud, once.** Use the terminal where `PROJECT_ID` and `REGION`
-are set, and check the first three lines. `CLUSTER_LOCATION` is your cluster's
-region or zone:
+**Connect GitHub to Google Cloud, once.** Use the same Cloud Shell tab, where
+`PROJECT_ID` and `REGION` are set:
 
 ```bash
 export REPO="selva-tech/sjfit-runner-agent"
-export CLUSTER="agents"
-export CLUSTER_LOCATION="$REGION"
 export SA="github-deployer@$PROJECT_ID.iam.gserviceaccount.com"
 export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
 export POOL="projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github"
@@ -142,19 +157,16 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" \
   --member="principalSet://iam.googleapis.com/$POOL/attribute.repository/$REPO"
 ```
 
-**Tell GitHub where to deploy.** This uses the GitHub CLI. You can also add the
-same variables under Settings > Secrets and variables > Actions > Variables:
+**Tell GitHub where to deploy.** This uses the GitHub CLI. Run `gh auth login`
+first if you haven't signed in. You can also add the same three variables under Settings > Secrets and variables > Actions > Variables:
 
 ```bash
 gh variable set GCP_PROJECT_ID --repo "$REPO" --body "$PROJECT_ID"
-gh variable set GCP_REGION --repo "$REPO" --body "$REGION"
-gh variable set GKE_CLUSTER --repo "$REPO" --body "$CLUSTER"
-gh variable set GKE_LOCATION --repo "$REPO" --body "$CLUSTER_LOCATION"
 gh variable set DEPLOY_SERVICE_ACCOUNT --repo "$REPO" --body "$SA"
 gh variable set WIF_PROVIDER --repo "$REPO" --body "$POOL/providers/claude-agent"
 ```
 
-Push to `main` and watch the Actions tab. Permission changes can take a few
+Merge or push to `main` and watch the Actions tab. Permission changes can take a few
 minutes to apply, so if the first sign-in fails, wait and re-run it.
 
 - **Private cluster:** GitHub's runners must be able to reach the cluster's
@@ -192,6 +204,6 @@ minutes to apply, so if the first sign-in fails, wait and re-run it.
 ```bash
 kubectl delete -f k8s.yaml
 kubectl delete secret claude-agent-secrets
-# Only if you created this cluster for the example:
-gcloud container clusters delete agents --region "$REGION"
+# Only if nothing else uses this cluster:
+gcloud container clusters delete sjfitrunner --location=us-east4
 ```
