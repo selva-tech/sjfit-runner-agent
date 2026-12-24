@@ -16,8 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev
-  IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/agents/claude-agent:${{ github.sha }}
+  CLUSTER: sjfitrunner
+  CLUSTER_LOCATION: us-east4
+  REGISTRY: us-east4-docker.pkg.dev
+  IMAGE: us-east4-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/agents/claude-agent:${{ github.sha }}
 
 jobs:
   deploy:
@@ -62,8 +64,8 @@ jobs:
       - name: Connect to the cluster
         uses: google-github-actions/get-gke-credentials@v3
         with:
-          cluster_name: ${{ vars.GKE_CLUSTER }}
-          location: ${{ vars.GKE_LOCATION }}
+          cluster_name: ${{ env.CLUSTER }}
+          location: ${{ env.CLUSTER_LOCATION }}
           project_id: ${{ vars.GCP_PROJECT_ID }}
 
       - name: Deploy
