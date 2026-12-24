@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claude-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: claude-agent
+  template:
+    metadata:
+      labels:
+        app: claude-agent
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 130 # lets a running request finish
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: IMAGE_URL # replaced by the deploy command in the README
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: claude-agent-secrets # ANTHROPIC_API_KEY and API_TOKEN
+          env:
+            - name: MAX_CONCURRENT
+              value: "2" # about 1 GiB of memory per run
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# ClusterIP keeps the API private to the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: claude-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: claude-agent
+  ports:
+    - port: 80
+      targetPort: 8080

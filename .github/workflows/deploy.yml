@@ -1,0 +1,78 @@
+name: Deploy to GKE
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch: # adds a "Run workflow" button
+
+permissions:
+  contents: read
+  id-token: write # lets GitHub sign in to Google Cloud without a stored key
+
+# One deploy at a time, and never stop one halfway.
+concurrency:
+  group: deploy-gke
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev
+  IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/agents/claude-agent:${{ github.sha }}
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: docker build -t "$IMAGE" .
+
+      # Uses a fake key: checks that the app starts and rejects callers with
+      # no token. It does not call Claude, so it costs nothing.
+      - name: Smoke test
+        run: |
+          docker run -d --name smoke --read-only --tmpfs /tmp -p 8080:8080 \
+            -e ANTHROPIC_API_KEY=fake -e API_TOKEN=fake "$IMAGE"
+          if ! curl -fsS --retry 15 --retry-delay 1 --retry-all-errors \
+            http://localhost:8080/healthz; then
+            docker logs smoke
+            exit 1
+          fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/ask)
+          test "$code" = "401"
+
+      - name: Sign in to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - name: Push the image
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          echo "$TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://$REGISTRY"
+          docker push "$IMAGE"
+
+      - name: Connect to the cluster
+        uses: google-github-actions/get-gke-credentials@v3
+        with:
+          cluster_name: ${{ vars.GKE_CLUSTER }}
+          location: ${{ vars.GKE_LOCATION }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      - name: Deploy
+        run: |
+          sed "s|IMAGE_URL|$IMAGE|" k8s.yaml | kubectl apply -f -
+          kubectl rollout status deployment/claude-agent --timeout=10m
+
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          kubectl get pods -l app=claude-agent || true
+          kubectl describe pods -l app=claude-agent | tail -40 || true
