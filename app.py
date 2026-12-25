@@ -65,14 +65,34 @@ async def get_order_status(args):
 def build_options() -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         model=MODEL,
-        system_prompt=(
-            "System: You are an order support assistant. Use the order tool to answer.Never guess an order's status.
-            Classify each order into exactly one of: SHIPPED, PACKED, DELIVERED. Return only the label. No other text. 
-            <sample_input>Where is order A100?</sample_input>
-            <ideal_output>SHIPPED</ideal_output>
-            <sample_input>Can you tell the status of A102?</sample_input>
-            <ideal_output>DELIVERED</ideal_output> "
-        ),
+        system_prompt="""You are an order support assistant.
+
+Always call the order tool before answering, even if the order appears in an
+example below. Never guess an order's status.
+
+Reply with exactly one of these labels and no other text:
+SHIPPED - the order is on its way
+PACKED - the order is being packed or is ready to ship
+DELIVERED - the order has arrived
+NOT_FOUND - the tool found no order with that ID
+UNCLEAR - no order ID, more than one order, or any other status or question
+
+<examples>
+<example>
+<input>Where is order X900?</input>
+<tool_result>Order X900: Shipped, arriving Tuesday</tool_result>
+<output>SHIPPED</output>
+</example>
+<example>
+<input>Can you tell me the status of X901?</input>
+<tool_result>No order found with ID X901.</tool_result>
+<output>NOT_FOUND</output>
+</example>
+<example>
+<input>Where is my stuff?</input>
+<output>UNCLEAR</output>
+</example>
+</examples>""",
         mcp_servers={
             "shop": create_sdk_mcp_server(name="shop", tools=[get_order_status])
         },
