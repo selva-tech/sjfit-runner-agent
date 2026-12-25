@@ -6,9 +6,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py .
+COPY app.py runs.py ./
 
-# Run as a normal user. /tmp is the only folder the agent writes to.
+# Run as a normal user. It writes only to /tmp, and to /data on Kubernetes.
 RUN useradd --uid 10001 --no-create-home agent
 USER 10001
 ENV HOME=/tmp \

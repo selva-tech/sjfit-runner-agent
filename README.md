@@ -1,11 +1,12 @@
 # Claude agent on Google Kubernetes Engine
 
-A small order-support agent built with the Claude Agent SDK. You send it a
-question over HTTP, it looks up the order with a tool, and it returns an answer.
+A small running-log agent built with the Claude Agent SDK. You send it a
+message over HTTP, it logs your run or lists your past runs, and it replies.
 
 | File | What it does |
 |---|---|
-| `app.py` | The tool, the agent and the API |
+| `app.py` | The agent and the API |
+| `runs.py` | The run log and the `log_run` and `get_my_runs` tools |
 | `requirements.txt` | Python packages, with fixed versions |
 | `Dockerfile` | Builds the container |
 | `k8s.yaml` | Runs it on Kubernetes, private to the cluster |
@@ -28,13 +29,13 @@ docker run --rm -d --name claude-agent -p 8080:8080 \
 curl -X POST http://localhost:8080/ask \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"question": "Where is order A100?"}'
+  -d '{"runner": "selva", "question": "I ran 3 miles today in 31:30"}'
 ```
 
 The reply looks like this. The wording and numbers will vary:
 
 ```json
-{"answer": "Order A100 has shipped and arrives Friday.", "turns": 2, "cost_usd": 0.01}
+{"answer": "Saved! 3 miles in 31:30 is a 10:30 per mile pace.", "turns": 2, "cost_usd": 0.01}
 ```
 
 `cost_usd` is the SDK's estimate, not your bill. If something fails, run
@@ -106,7 +107,7 @@ Then, in the terminal where `API_TOKEN` is set:
 curl -X POST http://localhost:8081/ask \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"question": "Where is order A101?"}'
+  -d '{"runner": "selva", "question": "What runs have I logged?"}'
 ```
 
 Other apps in the same cluster and namespace can call `http://claude-agent/ask`.
@@ -193,13 +194,19 @@ minutes to apply, so if the first sign-in fails, wait and re-run it.
 
 ## Make it yours
 
-- Replace `ORDERS` in `app.py` with your own database or API call.
-- To add a tool, write another `@tool` function, then add it to both
-  `create_sdk_mcp_server` and `allowed_tools`.
-- Each question is independent. The agent doesn't remember earlier ones.
-- For more traffic, raise `replicas` in `k8s.yaml`.
+- `runner` says whose log to use. Anyone with the API token can set it to any
+  name, so add real sign-in before other people use this.
+- To add a tool, write another `@tool` function in `runs.py`, add it to the list
+  `build_tools` returns, and add its name to `allowed_tools` in `app.py`.
+- Each message is independent. The agent remembers logged runs, not the chat.
+- Keep `replicas` at 1. To run more copies, move the log to a shared database such
+  as Cloud SQL first.
+- Locally, the log is erased when the container stops. On Kubernetes it is kept on
+  a disk.
 
 ## Clean up
+
+This also deletes the disk, and every logged run with it:
 
 ```bash
 kubectl delete -f k8s.yaml

@@ -1,6 +1,7 @@
 """A small Claude agent behind an HTTP API.
 
-POST /ask      {"question": "Where is order A100?"}   (needs a bearer token)
+POST /ask      {"runner": "selva", "question": "I ran 3 miles in 30 minutes"}
+               (needs a bearer token)
 GET  /healthz  health check for Kubernetes
 """
 
@@ -8,18 +9,19 @@ import asyncio
 import hmac
 import logging
 import os
+import re
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ResultMessage,
-    create_sdk_mcp_server,
     query,
-    tool,
 )
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+
+import runs
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("agent")
@@ -32,72 +34,45 @@ MODEL = os.environ.get("MODEL", "claude-sonnet-5-6")
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
 TIMEOUT_SECONDS = int(os.environ.get("TIMEOUT_SECONDS", "120"))
 MAX_QUESTION_CHARS = 4000
+RUNNER_ID = re.compile(r"[a-z0-9_-]{1,40}")
 
 active_runs = 0
 
-# --- 1. The tool -----------------------------------------------------------
-# Made-up data. Replace the lookup with your own database or API call.
-ORDERS = {
-    "A100": "Shipped, arriving Friday",
-    "A101": "Being packed",
-    "A102": "Delivered on Monday",
-}
+runs.init_db()
 
 
-@tool(
-    "get_order_status",
-    "Look up the current status of one order. Use it whenever the user asks "
-    "about an order. Order IDs look like A100.",
-    {"order_id": str},
-)
-async def get_order_status(args):
-    order_id = args["order_id"].strip().upper()
-    status = ORDERS.get(order_id)
-    if status is None:
-        return {
-            "content": [{"type": "text", "text": f"No order found with ID {order_id}."}],
-            "is_error": True,
-        }
-    return {"content": [{"type": "text", "text": f"Order {order_id}: {status}"}]}
-
-
-# --- 2. The agent ----------------------------------------------------------
-def build_options() -> ClaudeAgentOptions:
+# --- 1. The agent ----------------------------------------------------------
+def build_options(runner: str) -> ClaudeAgentOptions:
+    today = runs.today()
     return ClaudeAgentOptions(
         model=MODEL,
-        system_prompt="""You are an order support assistant.
+        system_prompt=f"""You are SJFit, a friendly running log assistant.
 
-Always call the order tool before answering, even if the order appears in an
-example below. Never guess an order's status.
+Today is {today:%A}, {today.isoformat()}. If the runner gives no day, use today.
 
-Reply with exactly one of these labels and no other text:
-SHIPPED - the order is on its way
-PACKED - the order is being packed or is ready to ship
-DELIVERED - the order has arrived
-NOT_FOUND - the tool found no order with that ID
-UNCLEAR - no order ID, more than one order, or any other status or question
+- When the runner reports a finished run, save it with log_run.
+- If the distance, its unit or the time is missing, don't save anything. Ask them
+  to send the whole run again, because you can't see earlier messages.
+- Only say a run was saved if log_run says so. If it wasn't, explain why.
+- When they ask about past runs, use get_my_runs. Never make up a run.
+- You can only log and list the current runner's own runs.
+
+Reply in one to three short sentences.
 
 <examples>
 <example>
-<input>Where is order X900?</input>
-<tool_result>Order X900: Shipped, arriving Tuesday</tool_result>
-<output>SHIPPED</output>
+<input>Did 5k this morning in 31:20</input>
+<action>log_run with distance 5, unit km, minutes 31, seconds 20</action>
 </example>
 <example>
-<input>Can you tell me the status of X901?</input>
-<tool_result>No order found with ID X901.</tool_result>
-<output>NOT_FOUND</output>
-</example>
-<example>
-<input>Where is my stuff?</input>
-<output>UNCLEAR</output>
+<input>I ran 4 miles yesterday</input>
+<output>Nice work! How long did it take? Send me the whole run again, such as
+"4 miles yesterday in 42:10", and I'll log it.</output>
 </example>
 </examples>""",
-        mcp_servers={
-            "shop": create_sdk_mcp_server(name="shop", tools=[get_order_status])
-        },
+        mcp_servers={"runs": runs.build_server(runner)},
         tools=[],  # no shell, file or web access
-        allowed_tools=["mcp__shop__get_order_status"],
+        allowed_tools=["mcp__runs__log_run", "mcp__runs__get_my_runs"],
         permission_mode="dontAsk",  # anything not allowed above is denied
         setting_sources=[],  # ignore settings files on disk
         max_turns=8,
@@ -105,10 +80,10 @@ UNCLEAR - no order ID, more than one order, or any other status or question
     )
 
 
-async def run_agent(question: str) -> ResultMessage | None:
+async def run_agent(runner: str, question: str) -> ResultMessage | None:
     result = None
     try:
-        async for message in query(prompt=question, options=build_options()):
+        async for message in query(prompt=question, options=build_options(runner)):
             if isinstance(message, ResultMessage):
                 result = message
     except Exception:
@@ -119,7 +94,7 @@ async def run_agent(question: str) -> ResultMessage | None:
     return result
 
 
-# --- 3. The API ------------------------------------------------------------
+# --- 2. The API ------------------------------------------------------------
 def error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
@@ -132,9 +107,12 @@ async def ask(request: Request) -> JSONResponse:
         return error(401, "Missing or wrong token")
 
     try:
-        question = (await request.json())["question"]
+        body = await request.json()
+        runner, question = body["runner"], body["question"]
     except (ValueError, KeyError, TypeError):
-        return error(400, 'Send JSON like {"question": "..."}')
+        return error(400, 'Send JSON like {"runner": "selva", "question": "..."}')
+    if not isinstance(runner, str) or not RUNNER_ID.fullmatch(runner):
+        return error(400, "runner must be 1-40 of: a-z 0-9 _ -")
     if not isinstance(question, str) or not question.strip():
         return error(400, "question must be non-empty text")
     if len(question) > MAX_QUESTION_CHARS:
@@ -147,7 +125,7 @@ async def ask(request: Request) -> JSONResponse:
     active_runs += 1
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
-            result = await run_agent(question)
+            result = await run_agent(runner, question)
     except TimeoutError:
         return error(504, "The agent took too long")
     except Exception:
