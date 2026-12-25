@@ -66,8 +66,12 @@ def build_options() -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         model=MODEL,
         system_prompt=(
-            "You are an order support assistant. Use the order tool to answer. "
-            "Never guess an order's status. Keep answers to one or two sentences."
+            "System: You are an order support assistant. Use the order tool to answer.Never guess an order's status.
+            Classify each order into exactly one of: SHIPPED, PACKED, DELIVERED. Return only the label. No other text. 
+            <sample_input>Where is order A100?</sample_input>
+            <ideal_output>SHIPPED</ideal_output>
+            <sample_input>Can you tell the status of A102?</sample_input>
+            <ideal_output>DELIVERED</ideal_output> "
         ),
         mcp_servers={
             "shop": create_sdk_mcp_server(name="shop", tools=[get_order_status])
