@@ -1,9 +1,23 @@
+# The disk that keeps the run log across restarts and deploys.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: claude-agent-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: claude-agent
 spec:
-  replicas: 1
+  replicas: 1 # keep at 1: the run log is a single file that one pod owns
+  strategy:
+    type: Recreate # stop the old pod first, so the disk is free for the new one
+    rollingUpdate: null # clears the setting left by the earlier version
   selector:
     matchLabels:
       app: claude-agent
@@ -30,7 +44,13 @@ spec:
                 name: claude-agent-secrets # ANTHROPIC_API_KEY and API_TOKEN
           env:
             - name: MAX_CONCURRENT
-              value: "2" # about 1 GiB of memory per run
+              value: "2" # about 1 GiB of memory per question
+            - name: EXAMPLE
+              value: running # used when a request doesn't name an example
+            - name: DB_PATH
+              value: /data/runs.db
+            - name: TIMEZONE
+              value: America/Los_Angeles
           resources:
             requests:
               cpu: "1"
@@ -56,9 +76,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: data
+              mountPath: /data
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: data
+          persistentVolumeClaim:
+            claimName: claude-agent-data
 ---
 # ClusterIP keeps the API private to the cluster.
 apiVersion: v1
