@@ -45,6 +45,8 @@ spec:
           env:
             - name: MAX_CONCURRENT
               value: "2" # about 1 GiB of memory per question
+            - name: EXAMPLE
+              value: running # used when a request doesn't name an example
             - name: DB_PATH
               value: /data/runs.db
             - name: TIMEZONE

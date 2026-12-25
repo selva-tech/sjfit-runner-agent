@@ -1,12 +1,22 @@
 # Claude agent on Google Kubernetes Engine
 
-A small running-log agent built with the Claude Agent SDK. You send it a
-message over HTTP, it logs your run or lists your past runs, and it replies.
+Small example agents built with the Claude Agent SDK, behind one HTTP API. Each
+request can pick which example answers.
+
+| Example | What it teaches |
+|---|---|
+| `running` (default) | Save data with a tool, and ask when details are missing |
+| `orders` | Classify with fixed labels, definitions and tagged examples |
 
 | File | What it does |
 |---|---|
-| `app.py` | The agent and the API |
-| `runs.py` | The run log and the `log_run` and `get_my_runs` tools |
+| `examples/<name>/prompt.txt` | An example's system prompt |
+| `examples/<name>/tools.py` | An example's MCP tools |
+| `examples/<name>/__init__.py` | An example's settings and test questions |
+| `agent.py` | Runs any example |
+| `app.py` | The API |
+| `evaluate.py` | Tests the examples against the real Claude |
+| `clock.py` | Today's date in the runner's time zone |
 | `requirements.txt` | Python packages, with fixed versions |
 | `Dockerfile` | Builds the container |
 | `k8s.yaml` | Runs it on Kubernetes, private to the cluster |
@@ -29,13 +39,22 @@ docker run --rm -d --name claude-agent -p 8080:8080 \
 curl -X POST http://localhost:8080/ask \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"runner": "selva", "question": "I ran 3 miles today in 31:30"}'
+  -d '{"example": "running", "runner": "selva", "question": "I ran 3 miles today in 31:30"}'
 ```
 
-The reply looks like this. The wording and numbers will vary:
+To switch to another example, change the request:
+
+```bash
+curl -X POST http://localhost:8080/ask \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"example": "orders", "question": "Where is order A100?"}'
+```
+
+The first reply looks like this. The wording and numbers will vary:
 
 ```json
-{"answer": "Saved! 3 miles in 31:30 is a 10:30 per mile pace.", "turns": 2, "cost_usd": 0.01}
+{"example": "running", "answer": "Saved! 3 miles in 31:30 is a 10:30 per mile pace.", "turns": 2, "cost_usd": 0.01}
 ```
 
 `cost_usd` is the SDK's estimate, not your bill. If something fails, run
@@ -192,13 +211,38 @@ minutes to apply, so if the first sign-in fails, wait and re-run it.
 | 502 | The agent failed. Check `kubectl logs deployment/claude-agent` |
 | 504 | It took longer than 120 seconds |
 
-## Make it yours
+## Test the examples
+
+Each example lists test questions and what the answer should contain. After you
+change a prompt or a tool, build and test:
+
+```bash
+docker build -t claude-agent .
+docker run --rm -e ANTHROPIC_API_KEY claude-agent python evaluate.py          # all
+docker run --rm -e ANTHROPIC_API_KEY claude-agent python evaluate.py orders   # one
+```
+
+This calls the real Claude, so it uses a little API credit. It uses a temporary
+run log, never your real one. The deploy workflow doesn't run it.
+
+## Add an example
+
+1. Copy a folder, such as `cp -R examples/orders examples/coach`. Use a name with
+   only letters, numbers and `_`.
+2. Write the prompt in `prompt.txt`. It is plain text, so quotes are fine.
+   `{today}` becomes today's date.
+3. Write the tools in `tools.py`, and return them from `build_tools`. Claude may
+   use every tool in that list without asking.
+4. Describe it and add test questions in `__init__.py`.
+5. Run `python evaluate.py coach` as above, then call it with
+   `"example": "coach"`.
+
+## Good to know
 
 - `runner` says whose log to use. Anyone with the API token can set it to any
   name, so add real sign-in before other people use this.
-- To add a tool, write another `@tool` function in `runs.py`, add it to the list
-  `build_tools` returns, and add its name to `allowed_tools` in `app.py`.
 - Each message is independent. The agent remembers logged runs, not the chat.
+- To change the default example, edit `EXAMPLE` in `k8s.yaml`.
 - Keep `replicas` at 1. To run more copies, move the log to a shared database such
   as Cloud SQL first.
 - Locally, the log is erased when the container stops. On Kubernetes it is kept on

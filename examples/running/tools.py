@@ -4,18 +4,14 @@ import math
 import os
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from datetime import date
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import tool
+
+from clock import today
 
 DB_PATH = os.environ.get("DB_PATH", "/tmp/runs.db")
-TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "America/Los_Angeles"))
 KM_PER_MILE = 1.609344
-
-
-def today() -> date:
-    return datetime.now(TIMEZONE).date()
 
 
 # --- Storage ---------------------------------------------------------------
@@ -90,6 +86,9 @@ def recent_runs(runner: str, limit: int = 10) -> list[tuple]:
         ).fetchall()
 
 
+init_db()
+
+
 # --- MCP tools -------------------------------------------------------------
 def reply(text: str, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "is_error": is_error}
@@ -149,7 +148,3 @@ def build_tools(runner: str) -> list:
         return reply("\n".join(format_run(*row) for row in rows))
 
     return [log_run, get_my_runs]
-
-
-def build_server(runner: str):
-    return create_sdk_mcp_server(name="runs", tools=build_tools(runner))

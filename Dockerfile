@@ -6,7 +6,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py runs.py ./
+COPY app.py agent.py clock.py evaluate.py ./
+COPY examples ./examples
 
 # Run as a normal user. It writes only to /tmp, and to /data on Kubernetes.
 RUN useradd --uid 10001 --no-create-home agent
